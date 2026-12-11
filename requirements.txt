@@ -1,0 +1,13 @@
+# Install CUDA-enabled PyTorch separately; see README.md.
+torch>=2.6,<3
+transformers>=4.51,<5
+peft>=0.15,<0.18
+accelerate>=1.6,<2
+sentence-transformers>=4,<6
+faiss-cpu>=1.10,<2
+numpy>=1.26,<3
+jieba>=0.42.1,<0.43
+rank-bm25>=0.2.2,<0.3
+scikit-learn>=1.5,<2
+safetensors>=0.5,<1
+huggingface-hub>=0.34,<1

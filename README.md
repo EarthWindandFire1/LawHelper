@@ -1,86 +1,201 @@
-#  Legal Assistant Interface
+# LawHelper — 法律咨询与多轮案件研判
 
-The original `rag.py` and `intent_eval.py` remain unchanged. The new files are in the same directory as the original files:
+基于 Qwen3 的法律问答项目，包含意图分类、问题改写、FAISS + BM25 混合检索、
+BGE 相关性重排、SFT/DPO 适配器以及多轮会话记忆。前端支持逐轮补充案情、查看回答和参考资料。
 
-| File | Purpose |
-| --- | --- |
-| `rag_backend.py` | Copy of the RAG backend; loads `rag_frontend.html` for the homepage |
-| `intent_eval_backend.py` | Copy of the intent classification backend; adds a homepage that loads `intent_frontend.html` |
-| `rag_frontend.html` | Legal question-and-answer page |
-| `intent_frontend.html` | Intent classification and question rewriting page |
+**完整模型推理请准备至少 32GB 显存的 NVIDIA GPU。** 这是项目的部署要求；
+长对话、较大的生成上限或把检索模型也放到 GPU 上会进一步增加显存需求。
+只浏览前端或运行离线流程测试不需要 GPU。
 
-## Getting Started
+- 后端源码：[EarthWindandFire1/LawHelper](https://github.com/EarthWindandFire1/LawHelper)
+- 最新独立前端：[EarthWindandFire1/legal-portal](https://github.com/EarthWindandFire1/legal-portal)
+- 在线前端：https://earthwindandfire1.github.io/legal-portal/
+- 模型权重：[MichaeY/LawHelper-models](https://huggingface.co/MichaeY/LawHelper-models/tree/main)
 
-### Download models from Hugging Face / 从 Hugging Face 下载模型
+## 1. 环境要求
 
-Model weights are distributed separately from the GitHub source code. The `models/` directory is ignored by Git. Download the model repository into `models/` at the project root, alongside `rag/`, before starting the services.
+推荐 Linux / Ubuntu、Python 3.10 或 3.11、可用的 NVIDIA 驱动和 CUDA 版 PyTorch。
+建议至少 32GB 系统内存和 50GB 可用磁盘；模型约 26GiB，安装依赖、缓存和索引还需要额外空间。
+使用 Vue 前端时另需 Node.js 22.12+ 和 npm；只使用后端自带网页不需要 Node.js。
 
-模型文件不随 GitHub 代码提交。请先下载模型，并确保 `models/` 与 `rag/` 位于同一级目录。
+以下命令以 Linux、Python 3.11 为例。需要先安装 Git、Git LFS，以及 Python 的 venv 支持。
 
-Hugging Face model repository / 模型仓库：[MichaeY/LawHelper-models](https://huggingface.co/MichaeY/LawHelper-models/tree/main).
+## 2. 下载代码与检索索引
 
-Install the download tool:
-
-```powershell
-python -m pip install --upgrade huggingface_hub
+```bash
+git lfs install
+git clone https://github.com/EarthWindandFire1/LawHelper.git
+cd LawHelper
+git lfs pull
+git lfs fsck
 ```
 
-Run the following from the project root (the directory containing `README.md`, `rag_backend.py`, and `rag/`). For the existing Windows checkout:
+`rag/` 下的三个索引通过 Git LFS 提供。不要只下载 GitHub 的源码 ZIP 后直接启动，
+也不要把 LFS 的文本指针文件当作真实索引。若拉取失败，先处理 Git LFS 的网络或配额问题。
 
-```powershell
-cd D:\Python\CS336\LargeLawHelper
+## 3. 安装 Python 依赖
+
+```bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+python -m pip install -r requirements.txt
+python -m pip check
+python -c "import torch; print('CUDA:', torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else '未检测到 GPU')"
+```
+
+上面的 PyTorch 命令使用 CUDA 12.4 wheel，要求服务器驱动兼容。
+如果云端镜像已提供可用的 CUDA 版 PyTorch，可以保留该环境并安装 `requirements.txt`；
+其他 CUDA 配置请使用 [PyTorch 官方安装命令](https://pytorch.org/get-started/locally/)。
+`requirements.txt` 是依赖范围清单，并非已在所有 GPU 环境验证的锁定环境。
+
+Windows 使用 `py -3.11 -m venv .venv` 创建环境，在 PowerShell 中运行
+`.\.venv\Scripts\Activate.ps1` 激活；其他命令在项目根目录执行。
+完整推理优先使用 Linux GPU 服务器。
+
+## 4. 下载模型
+
+在项目根目录执行：
+
+```bash
 hf download MichaeY/LawHelper-models --repo-type model --local-dir ./models
 ```
 
-On another computer, change into your own project directory first. `--local-dir ./models` creates the destination directory and downloads the actual weights there; no manual Git LFS setup is required. For a private or gated repository, first run `hf auth login` with an HF token that has read access, and obtain access to the model if required. Public, ungated repositories can normally be downloaded without logging in.
+如果模型仓库需要授权，先运行 `hf auth login`。模型通过 Hugging Face 分发，
+不重复提交到 GitHub；克隆代码后仍需要完成这一步。
 
-以上命令假设 Hugging Face 仓库根目录直接包含 `qwen3-8b/`、`sft_lora/` 等子目录（即上传了本地 `models/` 的内容）。下载后应为以下结构，**不要多套一层 `models/models/`，也不要放到 `rag/models/` 中**：
+目录应为：
 
 ```text
-LargeLawHelper/
-├── README.md
-├── rag_backend.py
-├── intent_eval_backend.py
+LawHelper/
+├── rag_round.py                 # 推荐启动入口：多轮对话 + CORS
+├── rag_backend.py               # 模型、检索、HTTP 公共实现；也可独立单轮运行
+├── intent_eval.py               # 被后端导入的意图分类与改写函数
+├── rag_frontend.html            # 后端自带网页，多轮入口会替换其脚本
+├── requirements.txt
+├── test_rag_round.py
 ├── models/
 │   ├── qwen3-8b/
 │   ├── qwen3-0.6b/
 │   ├── bge-large-zh-v1.5/
 │   ├── bge-reranker-large/
-│   ├── sft_lora/
-│   │   └── checkpoint-18000/
-│   └── dpo_lora/
-│       └── checkpoint-150/
-└── rag/
-    ├── bm25_index.pkl
-    ├── faiss_chunks.pkl
-    └── faiss_index.bin
+│   ├── sft_lora/checkpoint-18000/
+│   └── dpo_lora/checkpoint-150/
+├── rag/
+│   ├── bm25_index.pkl
+│   ├── faiss_chunks.pkl
+│   └── faiss_index.bin
+├── nlp/
+│   ├── legal-portal/            # 本项目中保留的 Vue 前端版本
+│   └── ...                     # 同步保留的后端副本；启动请使用根目录入口
+└── presentation/               # 项目演示文稿
 ```
 
-The current local model collection is approximately 26 GiB; allow sufficient disk space and download time. The `rag/` retrieval indexes are separate files supplied through the GitHub repository's Git LFS configuration; this model download does not fetch those indexes.
+不要多套一层 `models/models/`。`nlp/` 中的 Python 副本依赖相邻的资源，
+不是独立启动目录；本说明统一使用根目录的 Python 文件。
+检索索引包含 pickle 文件，仅加载可信项目来源的索引。
 
-Downloading the models does not change paths hard-coded in the application. In particular, `intent_eval.py` and `intent_eval_backend.py` currently load their tokenizer from `/root/.cache/modelscope/hub/models/Qwen/Qwen3-0___6B`. When running on another machine, adjust that tokenizer path to the downloaded `./models/qwen3-0.6b` directory, or provide the original path in your runtime environment.
+## 5. 启动多轮后端及自带网页
 
-Reference: [Hugging Face CLI documentation](https://huggingface.co/docs/huggingface_hub/en/guides/cli).
-
-### Start the services
-
-Run the following from this directory in the original model runtime environment:
+在已激活的环境、项目根目录执行：
 
 ```bash
-python rag_backend.py
+python rag_round.py --host 127.0.0.1 --port 6008 --intent-tokenizer ./models/qwen3-0.6b --retrieval-device cpu --max-new-tokens 8192
 ```
 
-Open http://127.0.0.1:6008/ in your browser. The original command-line options, environment variables, and default values still apply.
+首次启动需要加载模型和适配器。日志出现“多轮网页已启动”后，打开：
 
-To use intent classification and question rewriting independently:
+**http://127.0.0.1:6008/**
+
+这是可以直接提问的自带网页，不需要再启动意图分类 HTTP 服务，也不要双击 HTML 文件打开。
+根目录多轮入口自行加载意图模型，不会调用旧独立脚本中写死 ModelScope 路径的加载函数。
+
+若部署在云端，改用 `--host 0.0.0.0`，把云平台的公网 HTTPS 入口映射到内部
+`6008` 端口。浏览器中应使用云平台给出的公网地址，不是 `0.0.0.0`。
+代码更新后要重启 Python 服务。
+
+默认 `--mode sft_dpo` 会先加载并合并 SFT adapter，再加载 DPO adapter，
+适用于 DPO 在合并后的 SFT 底模上训练的情况。如果自己的 DPO 是继续训练同一个
+SFT adapter，应使用 `--mode dpo`，避免重复应用 SFT。
+
+常用参数：
+
+| 参数 | 用途 |
+| --- | --- |
+| `--base-model` | 回答底模目录，默认 `models/qwen3-8b` |
+| `--intent-model` / `--intent-tokenizer` | 意图模型与 tokenizer 路径 |
+| `--sft-lora` / `--dpo-lora` | 两个适配器的目录 |
+| `--rag-dir` | 检索索引目录，默认 `rag/` |
+| `--retrieval-device cpu` | 默认在 CPU 上执行检索模型，减少显存占用 |
+| `--max-new-tokens 8192` | 最终回答最大生成 token 数，不是汉字数 |
+| `--context-k` / `--context-chars` | 参考片段数及每段长度，默认 5 / 1800 |
+
+当前代码未指定生成上限时默认值较大（40960），建议按上面的命令显式传入 8192；
+显存紧张时进一步减小生成长度和参考上下文。回答实际长度也受提示词与模型结束标记影响。
+`python rag_round.py --help` 可查看全部启动参数。
+
+会话保存在 `.rag_round_memory/<session_id>/memory.md`，可通过
+`RAG_ROUND_MEMORY_DIR` 环境变量修改目录。不要让多个服务进程同时写入同一记忆目录。
+会话上限为 30 轮；对话过长时需要新建会话。
+
+## 6. 启动 Vue 前端（可选）
+
+保留后端终端运行，再开一个终端，从本仓库根目录执行：
 
 ```bash
-python intent_eval_backend.py
+cd nlp/legal-portal
+npm ci
+npm run dev
 ```
 
-Open http://127.0.0.1:6006/ in your browser. The two services can be used independently; RAG does not require the intent classification HTTP service to be started first.
+访问 **http://127.0.0.1:5173/**。此版本的 Vite 把 `/api/*` 请求代理到
+`http://127.0.0.1:6008`。前后端需要同时运行，Vue 前端负责界面，Python 后端负责推理。
+如果两者不在同一台电脑，在 `vite.config.ts` 中修改 `server.proxy` 和
+`preview.proxy` 的 `target` 为可访问的后端地址。
 
-Each frontend is served by its corresponding backend; do not open the HTML files directly by double-clicking them. No installation of Node, frontend frameworks, or additional Python dependencies is required, and no external fonts or CDNs are used. The RAG page is loaded at startup, so restart the service after editing it. The intent classification page is loaded each time the homepage is requested.
+最新的中英文聊天界面在独立的
+[legal-portal 仓库](https://github.com/EarthWindandFire1/legal-portal)，可按其部署说明运行。
+本仓库的 `nlp/legal-portal` 保留本地项目版本，不会随独立仓库自动同步。
+
+GitHub Pages 只托管静态前端，不会启动 Python 服务或 Vite 代理。线上前端需要直连
+有效的 HTTPS 后端地址。根目录 `rag_round.py` 已允许
+`https://earthwindandfire1.github.io` 的跨域请求，并处理 `OPTIONS` 预检。
+如果更换网站域名，应修改 `ALLOWED_ORIGINS` 后重启服务；来源不包含路径和末尾斜杠。
+云平台的后端地址变化时，也需要更新独立前端的 API 地址并重新构建发布。
+
+## 7. 检查运行结果与常见问题
+
+无需 GPU 或模型的离线流程检查：
+
+```bash
+python -m unittest test_rag_round -v
+python -m py_compile rag_round.py rag_backend.py
+```
+
+后端启动后，可在 Linux 终端发送请求：
+
+```bash
+curl -X POST http://127.0.0.1:6008/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"question":"公司拖欠两个月工资，我应该怎么办？","session_id":null}'
+```
+
+后续提问携带返回的 `session_id`。`GET /history?session_id=...` 可恢复会话。
+离线测试使用模拟模型，不能替代 GPU 实际推理验证。
+
+| 现象 | 检查方式 |
+| --- | --- |
+| 找不到模型或 tokenizer | 检查目录结构、下载是否完整，以及启动参数是否指向本机路径 |
+| FAISS / pickle 加载错误 | 执行 `git lfs pull`，确认索引不是 LFS 文本指针 |
+| `CUDA: False` | 检查 NVIDIA 驱动、GPU 是否可见、PyTorch 是否为 CUDA 版本 |
+| 显存不足 | 使用至少 32GB 显存 GPU，关闭其他 GPU 程序，降低生成长度，检索保留在 CPU |
+| 本地正常、GitHub Pages 提交失败 | 检查后端公网 HTTPS 地址、CORS 响应头及 OPTIONS 是否返回 204 |
+| 会话不存在或超过轮数 | 点击“新建会话”，或者检查服务使用的记忆目录 |
+| 旧独立意图服务 tokenizer 路径错误 | `intent_eval_backend.py` 的独立加载器仍有 ModelScope 路径，需改成本机 tokenizer 目录；主多轮入口不需要启动它 |
+
+`rag_backend.py` 是单轮入口；推荐使用 `rag_round.py` 获得多轮记忆与跨域支持。
+历史实验脚本 `rag.py`、`intent_eval.py` 和实验结果保留在仓库中。
 
 
 ## Experimental Results

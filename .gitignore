@@ -7,3 +7,10 @@ __pycache__/
 .idea/
 .agents/
 /models/
+.presentation-build/
+.rag_round_memory/
+node_modules/
+dist/
+.cache/
+.temp/
+*.log
