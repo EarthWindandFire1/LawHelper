@@ -1,26 +1,53 @@
-# LawHelper — 法律咨询与多轮案件研判
+# LargeLawHelper Backend
 
-基于 Qwen3 的法律问答项目，包含意图分类、问题改写、FAISS + BM25 混合检索、
-BGE 相关性重排、SFT/DPO 适配器以及多轮会话记忆。前端支持逐轮补充案情、查看回答和参考资料。
+LargeLawHelper is a legal question-answering and multi-turn case assessment project built on Qwen3. It combines intent classification, query rewriting, FAISS + BM25 hybrid retrieval, BGE reranking, SFT/DPO adapters, and persistent conversation memory.
 
-**完整模型推理请准备至少 32GB 显存的 NVIDIA GPU。** 这是项目的部署要求；
-长对话、较大的生成上限或把检索模型也放到 GPU 上会进一步增加显存需求。
-只浏览前端或运行离线流程测试不需要 GPU。
+**A complete model inference deployment requires an NVIDIA GPU with at least 32 GB of VRAM.** Longer conversations, higher generation limits, and running retrieval models on the GPU may require additional memory. Browsing the frontend and running the offline flow tests do not require a GPU.
 
-- 后端源码：[EarthWindandFire1/LawHelper](https://github.com/EarthWindandFire1/LawHelper)
-- 最新独立前端：[EarthWindandFire1/legal-portal](https://github.com/EarthWindandFire1/legal-portal)
-- 在线前端：https://earthwindandfire1.github.io/legal-portal/
-- 模型权重：[MichaeY/LawHelper-models](https://huggingface.co/MichaeY/LawHelper-models/tree/main)
+## Project Links
 
-## 1. 环境要求
+- Backend repository: https://github.com/EarthWindandFire1/LawHelper
+- Latest standalone frontend: https://github.com/EarthWindandFire1/legal-portal
+- Hosted frontend: https://earthwindandfire1.github.io/legal-portal/
+- Model weights: https://huggingface.co/MichaeY/LawHelper-models/tree/main
 
-推荐 Linux / Ubuntu、Python 3.10 或 3.11、可用的 NVIDIA 驱动和 CUDA 版 PyTorch。
-建议至少 32GB 系统内存和 50GB 可用磁盘；模型约 26GiB，安装依赖、缓存和索引还需要额外空间。
-使用 Vue 前端时另需 Node.js 22.12+ 和 npm；只使用后端自带网页不需要 Node.js。
+The hosted frontend does not run the models. It requires a running HTTPS backend with the appropriate CORS configuration.
 
-以下命令以 Linux、Python 3.11 为例。需要先安装 Git、Git LFS，以及 Python 的 venv 支持。
+## Features
 
-## 2. 下载代码与检索索引
+- Classifies incoming messages before processing legal questions.
+- Uses conversation history to interpret follow-up messages and incomplete statements.
+- Asks targeted follow-up questions when important facts are missing.
+- Rewrites questions for retrieval.
+- Combines FAISS semantic retrieval and BM25 keyword retrieval.
+- Reranks retrieved material with a BGE reranker.
+- Generates answers using a Qwen3-8B model with SFT/DPO adapters.
+- Returns reference material alongside the answer.
+- Saves conversation history to local files and supports session restoration.
+- Provides a built-in web interface and an optional Vue frontend.
+- Supports cross-origin access from the project's GitHub Pages frontend.
+
+## 1. Environment Requirements
+
+Recommended deployment environment:
+
+| Component | Requirement or recommendation |
+| --- | --- |
+| Operating system | Linux / Ubuntu recommended |
+| Python | Python 3.10 or 3.11 recommended |
+| GPU | NVIDIA GPU with at least 32 GB of VRAM |
+| System memory | At least 32 GB recommended |
+| Disk space | At least 50 GB available recommended |
+| PyTorch | CUDA-enabled installation compatible with the NVIDIA driver |
+| Git | Git and Git LFS |
+| Node.js | Version 22.12+ when using the Vue frontend |
+| npm | Required only for the Vue frontend |
+
+The model collection is approximately 26 GiB. Dependencies, retrieval indexes, download caches, and runtime files require additional disk space.
+
+The commands below use Linux and Python 3.11 as an example. Install Git, Git LFS, and Python's `venv` support before proceeding.
+
+## 2. Download the Code and Retrieval Indexes
 
 ```bash
 git lfs install
@@ -30,118 +57,243 @@ git lfs pull
 git lfs fsck
 ```
 
-`rag/` 下的三个索引通过 Git LFS 提供。不要只下载 GitHub 的源码 ZIP 后直接启动，
-也不要把 LFS 的文本指针文件当作真实索引。若拉取失败，先处理 Git LFS 的网络或配额问题。
+The following retrieval files are distributed through Git LFS:
 
-## 3. 安装 Python 依赖
+```text
+rag/bm25_index.pkl
+rag/faiss_chunks.pkl
+rag/faiss_index.bin
+```
+
+Do not assume that downloading a source ZIP from GitHub also downloads the actual LFS objects. A small LFS pointer file is not a usable retrieval index.
+
+If `git lfs pull` fails, resolve the network, authentication, or LFS quota issue before starting the backend.
+
+## 3. Install Python Dependencies
+
+Create and activate a virtual environment:
 
 ```bash
 python3.11 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
+```
+
+Install CUDA-enabled PyTorch and the project dependencies:
+
+```bash
 python -m pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124
 python -m pip install -r requirements.txt
 python -m pip check
-python -c "import torch; print('CUDA:', torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else '未检测到 GPU')"
 ```
 
-上面的 PyTorch 命令使用 CUDA 12.4 wheel，要求服务器驱动兼容。
-如果云端镜像已提供可用的 CUDA 版 PyTorch，可以保留该环境并安装 `requirements.txt`；
-其他 CUDA 配置请使用 [PyTorch 官方安装命令](https://pytorch.org/get-started/locally/)。
-`requirements.txt` 是依赖范围清单，并非已在所有 GPU 环境验证的锁定环境。
+The example above uses the CUDA 12.4 PyTorch wheel and requires a compatible NVIDIA driver.
 
-Windows 使用 `py -3.11 -m venv .venv` 创建环境，在 PowerShell 中运行
-`.\.venv\Scripts\Activate.ps1` 激活；其他命令在项目根目录执行。
-完整推理优先使用 Linux GPU 服务器。
+If your cloud environment already provides a working CUDA-enabled PyTorch installation, you can use that environment and install the remaining dependencies from `requirements.txt`. For other CUDA configurations, follow the [official PyTorch installation instructions](https://pytorch.org/get-started/locally/).
 
-## 4. 下载模型
+Check whether PyTorch can access the GPU:
 
-在项目根目录执行：
+```bash
+python -c "import torch; print('CUDA:', torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'No GPU detected')"
+```
+
+`requirements.txt` specifies dependency version ranges. It is not a fully locked environment verified across every GPU platform.
+
+### Windows environment setup
+
+On Windows, create the environment with:
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+```
+
+Run the installation commands from the project root. Linux is recommended for full GPU inference deployment.
+
+## 4. Download Model Weights
+
+Run the following from the project root:
 
 ```bash
 hf download MichaeY/LawHelper-models --repo-type model --local-dir ./models
 ```
 
-如果模型仓库需要授权，先运行 `hf auth login`。模型通过 Hugging Face 分发，
-不重复提交到 GitHub；克隆代码后仍需要完成这一步。
+If access requires authentication, run:
 
-目录应为：
+```bash
+hf auth login
+```
+
+Model weights are distributed through Hugging Face and are not committed to this GitHub repository. Cloning the source code does not download the models.
+
+The expected directory structure is:
 
 ```text
 LawHelper/
-├── rag_round.py                 # 推荐启动入口：多轮对话 + CORS
-├── rag_backend.py               # 模型、检索、HTTP 公共实现；也可独立单轮运行
-├── intent_eval.py               # 被后端导入的意图分类与改写函数
-├── rag_frontend.html            # 后端自带网页，多轮入口会替换其脚本
+├── README.md
 ├── requirements.txt
+├── rag_round.py
+├── rag_backend.py
+├── intent_eval.py
+├── intent_eval_backend.py
+├── rag_frontend.html
+├── intent_frontend.html
 ├── test_rag_round.py
 ├── models/
 │   ├── qwen3-8b/
 │   ├── qwen3-0.6b/
 │   ├── bge-large-zh-v1.5/
 │   ├── bge-reranker-large/
-│   ├── sft_lora/checkpoint-18000/
-│   └── dpo_lora/checkpoint-150/
+│   ├── sft_lora/
+│   │   └── checkpoint-18000/
+│   └── dpo_lora/
+│       └── checkpoint-150/
 ├── rag/
 │   ├── bm25_index.pkl
 │   ├── faiss_chunks.pkl
 │   └── faiss_index.bin
 ├── nlp/
-│   ├── legal-portal/            # 本项目中保留的 Vue 前端版本
-│   └── ...                     # 同步保留的后端副本；启动请使用根目录入口
-└── presentation/               # 项目演示文稿
+│   ├── legal-portal/
+│   └── ...
+└── presentation/
 ```
 
-不要多套一层 `models/models/`。`nlp/` 中的 Python 副本依赖相邻的资源，
-不是独立启动目录；本说明统一使用根目录的 Python 文件。
-检索索引包含 pickle 文件，仅加载可信项目来源的索引。
+Do not introduce an extra `models/models/` directory.
 
-## 5. 启动多轮后端及自带网页
+### Main files and directories
 
-在已激活的环境、项目根目录执行：
+| Path | Purpose |
+| --- | --- |
+| `rag_round.py` | Recommended entry point for multi-turn conversations, session memory, and CORS support |
+| `rag_backend.py` | Shared model, retrieval, and HTTP implementation; also provides a single-turn entry point |
+| `intent_eval.py` | Intent classification and query rewriting functions imported by the backend |
+| `intent_eval_backend.py` | Legacy standalone intent service |
+| `rag_frontend.html` | Built-in legal Q&A page; the multi-turn entry point replaces its script |
+| `intent_frontend.html` | Web interface for the standalone intent service |
+| `test_rag_round.py` | Offline tests using mocked model behavior |
+| `requirements.txt` | Python dependency ranges |
+| `models/` | Model weights downloaded separately from Hugging Face |
+| `rag/` | Retrieval indexes distributed through Git LFS |
+| `nlp/legal-portal/` | Vue frontend version included in this local project |
+| `nlp/` Python files | Preserved backend copies; use the root-level entry points for this guide |
+| `presentation/` | Project presentation files |
+
+The Python copies under `nlp/` depend on adjacent resources and are not a self-contained deployment directory. All backend commands in this guide use the root-level files.
+
+The retrieval indexes contain pickle data. Load indexes only from trusted sources.
+
+## 5. Start the Multi-Turn Backend
+
+From the project root, with the Python environment activated:
 
 ```bash
 python rag_round.py --host 127.0.0.1 --port 6008 --intent-tokenizer ./models/qwen3-0.6b --retrieval-device cpu --max-new-tokens 8192
 ```
 
-首次启动需要加载模型和适配器。日志出现“多轮网页已启动”后，打开：
+Wait for the models and adapters to finish loading. Once the server reports that it has started, open:
 
 **http://127.0.0.1:6008/**
 
-这是可以直接提问的自带网页，不需要再启动意图分类 HTTP 服务，也不要双击 HTML 文件打开。
-根目录多轮入口自行加载意图模型，不会调用旧独立脚本中写死 ModelScope 路径的加载函数。
+This is the backend's built-in chat interface. Node.js is not required to use it.
 
-若部署在云端，改用 `--host 0.0.0.0`，把云平台的公网 HTTPS 入口映射到内部
-`6008` 端口。浏览器中应使用云平台给出的公网地址，不是 `0.0.0.0`。
-代码更新后要重启 Python 服务。
+The multi-turn backend loads the intent model directly. You do not need to start the separate intent HTTP service first.
 
-默认 `--mode sft_dpo` 会先加载并合并 SFT adapter，再加载 DPO adapter，
-适用于 DPO 在合并后的 SFT 底模上训练的情况。如果自己的 DPO 是继续训练同一个
-SFT adapter，应使用 `--mode dpo`，避免重复应用 SFT。
+Do not open the HTML files by double-clicking them. Access them through the running server.
 
-常用参数：
+### Cloud deployment
 
-| 参数 | 用途 |
+To accept connections through a cloud platform's port forwarding or reverse proxy, use:
+
+```bash
+python rag_round.py --host 0.0.0.0 --port 6008 --intent-tokenizer ./models/qwen3-0.6b --retrieval-device cpu --max-new-tokens 8192
+```
+
+Map the platform's public HTTPS endpoint to the internal `6008` port.
+
+Use the public URL supplied by the cloud platform in your browser. `0.0.0.0` is a server bind address, not a public website address.
+
+Restart the Python service after changing backend code.
+
+### Adapter modes
+
+The default mode is:
+
+```text
+--mode sft_dpo
+```
+
+This mode:
+
+1. Loads the answer base model.
+2. Loads and merges the SFT adapter.
+3. Loads the DPO adapter.
+
+Use this mode when the DPO adapter was trained on the merged SFT base.
+
+If your DPO training continued updating the same SFT adapter, use:
+
+```text
+--mode dpo
+```
+
+This avoids applying SFT twice. Choose the mode based on how your adapters were trained.
+
+### Common startup parameters
+
+| Parameter | Purpose |
 | --- | --- |
-| `--base-model` | 回答底模目录，默认 `models/qwen3-8b` |
-| `--intent-model` / `--intent-tokenizer` | 意图模型与 tokenizer 路径 |
-| `--sft-lora` / `--dpo-lora` | 两个适配器的目录 |
-| `--rag-dir` | 检索索引目录，默认 `rag/` |
-| `--retrieval-device cpu` | 默认在 CPU 上执行检索模型，减少显存占用 |
-| `--max-new-tokens 8192` | 最终回答最大生成 token 数，不是汉字数 |
-| `--context-k` / `--context-chars` | 参考片段数及每段长度，默认 5 / 1800 |
+| `--host` | Server bind address; defaults to `127.0.0.1` |
+| `--port` | Server port; defaults to `6008` |
+| `--base-model` | Answer base model directory; defaults to `models/qwen3-8b` |
+| `--intent-model` | Intent model or adapter directory |
+| `--intent-base-model` | Overrides the base model when the intent model is an adapter |
+| `--intent-tokenizer` | Explicit tokenizer directory for the intent model |
+| `--sft-lora` | SFT adapter directory |
+| `--dpo-lora` | DPO adapter directory |
+| `--mode` | Adapter loading mode: `sft_dpo` or `dpo` |
+| `--rag-dir` | Retrieval index directory; defaults to `rag/` |
+| `--retrieval-device cpu` | Runs retrieval models on the CPU to reduce GPU memory use |
+| `--max-new-tokens 8192` | Maximum number of new tokens generated for the final answer |
+| `--context-k` | Number of retrieved reference passages; defaults to `5` |
+| `--context-chars` | Maximum characters per reference passage; defaults to `1800` |
 
-当前代码未指定生成上限时默认值较大（40960），建议按上面的命令显式传入 8192；
-显存紧张时进一步减小生成长度和参考上下文。回答实际长度也受提示词与模型结束标记影响。
-`python rag_round.py --help` 可查看全部启动参数。
+View all available options with:
 
-会话保存在 `.rag_round_memory/<session_id>/memory.md`，可通过
-`RAG_ROUND_MEMORY_DIR` 环境变量修改目录。不要让多个服务进程同时写入同一记忆目录。
-会话上限为 30 轮；对话过长时需要新建会话。
+```bash
+python rag_round.py --help
+```
 
-## 6. 启动 Vue 前端（可选）
+### Answer length
 
-保留后端终端运行，再开一个终端，从本仓库根目录执行：
+The current code defaults to a large generation limit of `40960` when no override is supplied. The startup commands in this guide explicitly set:
+
+```text
+--max-new-tokens 8192
+```
+
+This is a token limit, not a character or word limit. The model may finish earlier.
+
+If memory usage is too high, reduce the generation limit and the amount of retrieved context. The answer prompt and model end-of-sequence behavior also affect the actual response length.
+
+### Conversation memory
+
+Conversations are saved to:
+
+```text
+.rag_round_memory/<session_id>/memory.md
+```
+
+Override the directory with the `RAG_ROUND_MEMORY_DIR` environment variable.
+
+Run only one server process per memory directory. Sessions are limited to 30 rounds, and oversized conversations must be continued in a new session.
+
+Conversation memory is runtime data and is excluded from Git.
+
+## 6. Start the Vue Frontend — Optional
+
+Keep the backend running and open another terminal.
+
+From this repository's root:
 
 ```bash
 cd nlp/legal-portal
@@ -149,31 +301,67 @@ npm ci
 npm run dev
 ```
 
-访问 **http://127.0.0.1:5173/**。此版本的 Vite 把 `/api/*` 请求代理到
-`http://127.0.0.1:6008`。前后端需要同时运行，Vue 前端负责界面，Python 后端负责推理。
-如果两者不在同一台电脑，在 `vite.config.ts` 中修改 `server.proxy` 和
-`preview.proxy` 的 `target` 为可访问的后端地址。
+Open:
 
-最新的中英文聊天界面在独立的
-[legal-portal 仓库](https://github.com/EarthWindandFire1/legal-portal)，可按其部署说明运行。
-本仓库的 `nlp/legal-portal` 保留本地项目版本，不会随独立仓库自动同步。
+**http://127.0.0.1:5173/**
 
-GitHub Pages 只托管静态前端，不会启动 Python 服务或 Vite 代理。线上前端需要直连
-有效的 HTTPS 后端地址。根目录 `rag_round.py` 已允许
-`https://earthwindandfire1.github.io` 的跨域请求，并处理 `OPTIONS` 预检。
-如果更换网站域名，应修改 `ALLOWED_ORIGINS` 后重启服务；来源不包含路径和末尾斜杠。
-云平台的后端地址变化时，也需要更新独立前端的 API 地址并重新构建发布。
+The bundled Vite configuration proxies `/api/*` requests to:
 
-## 7. 检查运行结果与常见问题
+```text
+http://127.0.0.1:6008
+```
 
-无需 GPU 或模型的离线流程检查：
+Both services must remain running:
+
+- Vue/Vite serves the frontend.
+- Python handles model inference and retrieval.
+
+If the frontend and backend run on different machines, change the `target` values under both `server.proxy` and `preview.proxy` in `vite.config.ts` to the reachable backend address.
+
+### Latest standalone frontend
+
+The latest bilingual chat interface is maintained separately:
+
+https://github.com/EarthWindandFire1/legal-portal
+
+Follow that repository's deployment instructions when using it.
+
+The `nlp/legal-portal/` directory in this repository preserves the frontend version from the local backend project. It does not automatically synchronize with the standalone frontend repository.
+
+### GitHub Pages and CORS
+
+GitHub Pages hosts static frontend files. It does not run the Python backend or the Vite development proxy.
+
+The hosted frontend must connect directly to a valid HTTPS backend endpoint.
+
+The root-level `rag_round.py` includes CORS support for:
+
+```text
+https://earthwindandfire1.github.io
+```
+
+It handles `OPTIONS` preflight requests and adds the appropriate origin header to backend responses.
+
+If you change the frontend domain, update `ALLOWED_ORIGINS` in `rag_round.py` and restart the backend. An origin contains only the scheme, hostname, and optional port; do not include a URL path or trailing slash.
+
+If the cloud platform changes the backend's public URL, update the standalone frontend's API configuration and rebuild its deployment.
+
+## 7. Verify the Installation
+
+### Offline checks
+
+These tests do not download models or require a GPU:
 
 ```bash
 python -m unittest test_rag_round -v
 python -m py_compile rag_round.py rag_backend.py
 ```
 
-后端启动后，可在 Linux 终端发送请求：
+The offline tests use mocked model behavior. Passing them does not replace an actual GPU inference test.
+
+### Submit a question
+
+After the backend has finished starting, run the following in a Linux terminal:
 
 ```bash
 curl -X POST http://127.0.0.1:6008/ask \
@@ -181,24 +369,95 @@ curl -X POST http://127.0.0.1:6008/ask \
   -d '{"question":"公司拖欠两个月工资，我应该怎么办？","session_id":null}'
 ```
 
-后续提问携带返回的 `session_id`。`GET /history?session_id=...` 可恢复会话。
-离线测试使用模拟模型，不能替代 GPU 实际推理验证。
+The example asks how to handle two months of unpaid wages.
 
-| 现象 | 检查方式 |
+For follow-up questions, include the `session_id` returned by the previous response.
+
+### Restore a session
+
+Replace `YOUR_SESSION_ID` with an actual session ID:
+
+```bash
+curl 'http://127.0.0.1:6008/history?session_id=YOUR_SESSION_ID'
+```
+
+### Check CORS preflight handling
+
+This local check verifies the backend's CORS handler:
+
+```bash
+curl -i -X OPTIONS http://127.0.0.1:6008/ask \
+  -H 'Origin: https://earthwindandfire1.github.io' \
+  -H 'Access-Control-Request-Method: POST' \
+  -H 'Access-Control-Request-Headers: content-type'
+```
+
+Expected status:
+
+```text
+204 No Content
+```
+
+Expected response headers include:
+
+```text
+Access-Control-Allow-Origin: https://earthwindandfire1.github.io
+Access-Control-Allow-Methods: GET, POST, OPTIONS
+Access-Control-Allow-Headers: Content-Type, Accept
+```
+
+To verify the complete public deployment, repeat the request using your cloud backend's HTTPS URL instead of the local address.
+
+## 8. Troubleshooting
+
+| Problem | What to check |
 | --- | --- |
-| 找不到模型或 tokenizer | 检查目录结构、下载是否完整，以及启动参数是否指向本机路径 |
-| FAISS / pickle 加载错误 | 执行 `git lfs pull`，确认索引不是 LFS 文本指针 |
-| `CUDA: False` | 检查 NVIDIA 驱动、GPU 是否可见、PyTorch 是否为 CUDA 版本 |
-| 显存不足 | 使用至少 32GB 显存 GPU，关闭其他 GPU 程序，降低生成长度，检索保留在 CPU |
-| 本地正常、GitHub Pages 提交失败 | 检查后端公网 HTTPS 地址、CORS 响应头及 OPTIONS 是否返回 204 |
-| 会话不存在或超过轮数 | 点击“新建会话”，或者检查服务使用的记忆目录 |
-| 旧独立意图服务 tokenizer 路径错误 | `intent_eval_backend.py` 的独立加载器仍有 ModelScope 路径，需改成本机 tokenizer 目录；主多轮入口不需要启动它 |
+| Model or tokenizer files cannot be found | Confirm the directory structure, download completion, and startup paths |
+| FAISS or pickle loading fails | Run `git lfs pull` and confirm that the index files are not LFS text pointers |
+| `torch.cuda.is_available()` returns `False` | Check the NVIDIA driver, GPU visibility, and whether PyTorch is CUDA-enabled |
+| CUDA runs out of memory | Use a GPU with at least 32 GB VRAM, close other GPU workloads, reduce generation/context limits, and keep retrieval on the CPU |
+| Local frontend works but GitHub Pages requests fail | Check the public HTTPS backend URL, CORS response headers, and whether `OPTIONS` returns `204` |
+| Session does not exist or has reached its limit | Start a new session or check the configured memory directory |
+| Backend still behaves like the old version | Stop the old process and restart the intended root-level entry point |
+| Vue cannot connect to the backend | Confirm Python is running and that the Vite proxy target points to it |
+| Standalone intent service reports a ModelScope tokenizer path error | Its legacy loader contains a fixed path; change it to your local tokenizer directory |
 
-`rag_backend.py` 是单轮入口；推荐使用 `rag_round.py` 获得多轮记忆与跨域支持。
-历史实验脚本 `rag.py`、`intent_eval.py` 和实验结果保留在仓库中。
+The standalone loaders in `intent_eval.py` and `intent_eval_backend.py` contain a legacy tokenizer path:
 
+```text
+/root/.cache/modelscope/hub/models/Qwen/Qwen3-0___6B
+```
+
+This affects those scripts when used independently. The recommended root-level multi-turn entry point loads the intent model through the shared pipeline and does not require starting the legacy standalone service.
+
+Use `rag_backend.py` for single-turn operation and `rag_round.py` for multi-turn conversations and the CORS configuration described above.
+
+## 9. Repository Contents and Validation Scope
+
+The repository includes:
+
+- Backend source code.
+- The bundled Vue frontend source.
+- Offline flow tests.
+- Retrieval indexes through Git LFS.
+- Project presentation files.
+- Setup and deployment documentation.
+
+Model weights are provided separately through Hugging Face. Dependency directories, build caches, temporary presentation files, and conversation memory are excluded from Git.
+
+The local project synchronization was checked with:
+
+- 11 offline flow tests.
+- Python syntax compilation.
+- CORS preflight and error-response header checks.
+- The bundled Vue frontend production build.
+- Git LFS integrity checks.
+
+These checks did not include a full GPU inference run.
 
 ## Experimental Results
+
+The following tables preserve the project's recorded experimental results. They are not results from the installation checks above.
 
 ### Intent Classification
 
@@ -208,7 +467,7 @@ curl -X POST http://127.0.0.1:6008/ask \
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Legal | 74.91 | **100.00** | 85.65 | 95.24 | **100.00** | **97.56** | 200 |
 | Policy-violating | **100.00** | 33.00 | 49.62 | **100.00** | 94.00 | 96.91 | 100 |
-| Chitchat | 95.00 | 95.00 | **95.00** | **100.00** | 95.00 | 97.44 | 100 |
+| Chitchat | 95.00 | 95.00 | **95.00** | **100.00** | 95.00 | **97.44** | 100 |
 | Micro average | 82.00 | 82.00 | 82.00 | 97.49 | 97.25 | 97.37 | 400 |
 | Macro average | 89.97 | 76.00 | 76.76 | 98.41 | 96.33 | 97.30 | 400 |
 | Weighted average | 86.20 | 82.00 | 78.98 | 97.62 | 97.25 | 97.37 | 400 |
@@ -222,7 +481,7 @@ curl -X POST http://127.0.0.1:6008/ask \
 | Chitchat | 98.02 | 98.80 | **98.41** | 99.15 | 93.80 | **96.40** | 500 |
 | Micro average | 81.40 | 81.40 | 81.40 | 94.69 | 94.45 | 94.57 | 2000 |
 | Macro average | 90.48 | 75.20 | 75.12 | 96.63 | 92.60 | 94.28 | 2000 |
-| Weighted average | 86.21 | 81.40 | 77.51 | 95.14 | 94.45 | 94.50 | 2000 |
+| Weighted average | 86.21 | 81.40 | 77.51 | 94.93 | 94.45 | 94.50 | 2000 |
 
 ### Baseline Answer Evaluation
 
