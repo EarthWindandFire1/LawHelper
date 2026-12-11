@@ -1,4 +1,4 @@
-# Updated Legal Assistant Interface
+#  Legal Assistant Interface
 
 The original `rag.py` and `intent_eval.py` remain unchanged. The new files are in the same directory as the original files:
 
